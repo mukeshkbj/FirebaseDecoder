@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Letter Decoder</title>
+    <meta name="description" content="Understand official letters in plain English. Personal details never leave your device." />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>Letter Decoder</h1>
+          <p class="tag">Official letters in plain English. Your personal details stay on your device.</p>
+        </div>
+        <span id="device-status" class="pill">Checking on-device AI…</span>
+      </header>
+
+      <section class="card">
+        <div class="row">
+          <label for="input"><strong>1. Paste your letter</strong></label>
+          <span class="samples">Try a sample:
+            <button class="link" data-sample="council">Council tax</button>
+            <button class="link" data-sample="landlord">Rent increase</button>
+          </span>
+        </div>
+        <textarea id="input" rows="10" placeholder="Paste the text of a bill, council letter, landlord notice…"></textarea>
+        <button id="decode">Decode privately</button>
+      </section>
+
+      <section id="privacy" class="card" hidden>
+        <div class="row">
+          <strong>2. Personal details removed on your device</strong>
+          <span id="redact-source" class="pill"></span>
+        </div>
+        <ul id="redact-counts" class="chips"></ul>
+        <details>
+          <summary>See exactly what can leave your device</summary>
+          <pre id="redacted"></pre>
+        </details>
+      </section>
+
+      <section id="summary-card" class="card" hidden>
+        <div class="row">
+          <strong>3. What this letter means</strong>
+          <span id="summary-source" class="pill"></span>
+        </div>
+        <dl id="summary"></dl>
+      </section>
+
+      <section id="action-card" class="card" hidden>
+        <strong>4. What should I do?</strong>
+        <input id="goal" placeholder="Optional: what do you want? e.g. ask for a payment plan" />
+        <button id="plan">Get action plan and draft reply</button>
+        <div class="row"><span></span><span id="action-source" class="pill"></span></div>
+        <div id="action" class="prose"></div>
+        <button id="copy" class="secondary" hidden>Copy draft reply</button>
+      </section>
+
+      <footer>Not legal or financial advice. For free help, contact Citizens Advice or a similar service.</footer>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
