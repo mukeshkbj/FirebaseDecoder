@@ -113,7 +113,7 @@ $("plan").addEventListener("click", async () => {
   $("action").textContent = "Thinking…";
   try {
     const a = await (await fb).actionPlan(redacted, $("goal").value.trim());
-    $("action").textContent = a.text.replace(/\*\*/g, "");
+    $("action").textContent = a.text.replace(/\*\*/g, "").replace(/^#{1,6}\s*/gm, "").replace(/^\s*\*\s*$/gm, "");
     badge($("action-source"), a.source, a.ms);
     $("copy").hidden = !/DRAFT REPLY/i.test(a.text);
   } catch (e) {

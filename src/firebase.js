@@ -12,14 +12,17 @@ const app = initializeApp({
 });
 
 // App Check is required by Firebase AI Logic. A debug token is accepted for hackathon judging.
-if (import.meta.env.VITE_APPCHECK_DEBUG === "true") self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+// "true" prints a fresh debug token in the console; a UUID uses that pre-registered token.
+const dbg = import.meta.env.VITE_APPCHECK_DEBUG;
+if (dbg && dbg !== "false") self.FIREBASE_APPCHECK_DEBUG_TOKEN = dbg === "true" ? true : dbg;
 initializeAppCheck(app, {
   provider: new ReCaptchaEnterpriseProvider(import.meta.env.VITE_RECAPTCHA_SITE_KEY),
   isTokenAutoRefreshEnabled: true,
 });
 
 const ai = getAI(app, { backend: new GoogleAIBackend() });
-const CLOUD_MODEL = import.meta.env.VITE_CLOUD_MODEL || "gemini-3.5-flash";
+// Primary cloud model, then a lighter fallback if the primary is overloaded.
+const CLOUD_MODELS = [import.meta.env.VITE_CLOUD_MODEL || "gemini-3.5-flash", "gemini-3.5-flash-lite"];
 
 const onDevice = (system) => ({
   createOptions: {
@@ -43,51 +46,84 @@ const ACTION_SYS =
 // Redaction must never leave the device, so it is ONLY_ON_DEVICE (no cloud fallback).
 const redactModel = getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE, onDeviceParams: onDevice(REDACT_SYS) });
 
-// Summary: quick and private on-device; falls back to cloud (it only ever sees redacted text).
-const summaryModel = getGenerativeModel(ai, {
-  mode: InferenceMode.PREFER_ON_DEVICE,
-  inCloudParams: { model: CLOUD_MODEL, systemInstruction: SUMMARY_SYS },
-  onDeviceParams: onDevice(SUMMARY_SYS),
-});
+const hybrid = (mode, system) =>
+  getGenerativeModel(ai, { mode, inCloudParams: { model: CLOUD_MODELS[0], systemInstruction: system }, onDeviceParams: onDevice(system) });
+const cloudOnly = (model, system) =>
+  getGenerativeModel(ai, { mode: InferenceMode.ONLY_IN_CLOUD, inCloudParams: { model, systemInstruction: system } });
 
-// Action plan + reply: needs a stronger model, so prefers cloud; falls back to on-device when offline.
-const actionModel = getGenerativeModel(ai, {
-  mode: InferenceMode.PREFER_IN_CLOUD,
-  inCloudParams: { model: CLOUD_MODEL, systemInstruction: ACTION_SYS },
-  onDeviceParams: onDevice(ACTION_SYS),
-});
+// Summary: quick, free and private on-device; falls back to cloud (it only ever sees redacted text).
+const summaryHybrid = hybrid(InferenceMode.PREFER_ON_DEVICE, SUMMARY_SYS);
+const summaryCloud = CLOUD_MODELS.map((m) => cloudOnly(m, SUMMARY_SYS));
+// Action plan + reply: needs a stronger model, so cloud first; on-device is the offline fallback.
+const actionCloud = CLOUD_MODELS.map((m) => cloudOnly(m, ACTION_SYS));
+const actionDevice = getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE, onDeviceParams: onDevice(ACTION_SYS) });
 
 async function run(model, prompt) {
   const t0 = performance.now();
   const result = await model.generateContent(prompt);
   return {
     text: result.response.text().trim(),
-    source: result.response.inferenceSource, // "ON_DEVICE" | "IN_CLOUD"
+    source: String(result.response.inferenceSource || "IN_CLOUD").toUpperCase(), // ON_DEVICE | IN_CLOUD
     ms: Math.round(performance.now() - t0),
   };
 }
 
+// Try each model in order; return the first success.
+async function firstOk(models, prompt) {
+  let last;
+  for (const m of models) {
+    try {
+      return await run(m, prompt);
+    } catch (e) {
+      last = e;
+      console.warn("Model failed, trying next:", e.message);
+    }
+  }
+  throw last;
+}
+
+// The on-device model has a small context window, so redact in paragraph chunks.
+function chunks(text, max = 1200) {
+  const out = [];
+  let cur = "";
+  for (const para of text.split(/\n\s*\n/)) {
+    if (cur && (cur + "\n\n" + para).length > max) { out.push(cur); cur = para; }
+    else cur = cur ? cur + "\n\n" + para : para;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 export async function redactOnDevice(text) {
-  return run(redactModel, `Redact this letter:\n\n${text}`);
+  const t0 = performance.now();
+  const parts = [];
+  for (const c of chunks(text)) {
+    const r = await run(redactModel, `Redact this text:\n\n${c}`);
+    // Guard against a model that echoes the prompt or rambles: fall back to the pattern-redacted chunk.
+    const bad = r.text.includes("You redact personal data") || r.text.length > c.length * 1.5 || r.text.length < c.length * 0.4;
+    if (bad) throw new Error("On-device redaction output failed sanity check");
+    parts.push(r.text);
+  }
+  return { text: parts.join("\n\n"), source: "ON_DEVICE", ms: Math.round(performance.now() - t0) };
 }
 
 export async function summarize(redacted) {
-  return run(
-    summaryModel,
+  const prompt =
     `Read this letter and reply in exactly this format:\n` +
-      `FROM: who sent it\nABOUT: one sentence\nMONEY: any amount owed or paid, or "none"\n` +
-      `DEADLINE: the key date, or "none"\nURGENCY: low, medium or high\nIN SHORT: 2-3 plain sentences\n\nLetter:\n${redacted}`
-  );
+    `FROM: who sent it\nABOUT: one sentence\nMONEY: any amount owed or paid, or "none"\n` +
+    `DEADLINE: the key date, or "none"\nURGENCY: low, medium or high\nIN SHORT: 2-3 plain sentences\n\nLetter:\n${redacted}`;
+  // On-device first (SDK falls back to cloud if no local model); if the local model rejects the input
+  // (e.g. too large for its context window), go straight to the cloud chain.
+  return firstOk([summaryHybrid, ...summaryCloud], prompt);
 }
 
 export async function actionPlan(redacted, goal) {
-  return run(
-    actionModel,
+  const prompt =
     `Letter (personal data redacted):\n${redacted}\n\n` +
-      `What the reader wants: ${goal || "understand what to do"}\n\n` +
-      `Reply with two sections:\nWHAT TO DO: a numbered list of concrete steps with dates.\n` +
-      `DRAFT REPLY: a short, polite reply letter they could send, using the placeholders.`
-  );
+    `What the reader wants: ${goal || "understand what to do"}\n\n` +
+    `Reply with two sections:\nWHAT TO DO: a numbered list of concrete steps with dates.\n` +
+    `DRAFT REPLY: a short, polite reply letter they could send, using the placeholders.`;
+  return firstOk([...actionCloud, actionDevice], prompt);
 }
 
 export async function onDeviceAvailability() {
